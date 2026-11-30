@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/icon.svg">
+<title>AirPresent · Presenter View</title>
+<style>
+  :root { --bg: #0e0f13; --panel: rgba(28,30,38,.86); --line: rgba(255,255,255,.08); --text: #f2f3f7; --mute: #9aa0ad; --accent: #6b8cff; --ok: #34d399; --warn: #fbbf24; --bad: #f87171; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+    font: 500 14px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  body.paperbg { --bg: #ffffff; }
+  #stage { position: fixed; inset: 0; }
+  .ap-page { position: absolute; background: #fff; }
+  .ap-layer { position: absolute; inset: 0; width: 100%; height: 100%; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+
+  .chrome { transition: opacity .35s, transform .35s; }
+  body.idle .chrome { opacity: 0; pointer-events: none; }
+  body.idle { cursor: none; }
+
+  /* top status bar */
+  #top { position: fixed; top: 16px; left: 16px; display: flex; gap: 10px; align-items: center; z-index: 5; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 8px 14px 8px 8px; background: var(--panel); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border: 1px solid var(--line); border-radius: 14px; font-weight: 700; letter-spacing: -.01em; }
+  .brand img { width: 26px; height: 26px; border-radius: 7px; }
+  .chip { display: flex; align-items: center; gap: 8px; padding: 9px 14px; background: var(--panel); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border: 1px solid var(--line); border-radius: 999px; color: var(--mute); font-weight: 600; font-size: 13px; }
+  .chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 4px rgba(251,191,36,.15); animation: pulse 1.4s infinite; }
+  .chip.ok { color: var(--text); } .chip.ok i { background: var(--ok); box-shadow: 0 0 0 4px rgba(52,211,153,.15); animation: none; }
+  .chip.bad i { background: var(--bad); box-shadow: 0 0 0 4px rgba(248,113,113,.15); }
+  @keyframes pulse { 50% { opacity: .35; } }
+
+  /* QR card */
+  #qr { position: fixed; top: 16px; right: 16px; width: 300px; z-index: 6; padding: 18px; background: var(--panel); backdrop-filter: blur(20px) saturate(1.4); -webkit-backdrop-filter: blur(20px) saturate(1.4);
+    border: 1px solid var(--line); border-radius: 22px; box-shadow: 0 20px 60px rgba(0,0,0,.45); transition: opacity .3s, transform .3s; }
+  #qr.hidden { opacity: 0; transform: translateY(-10px) scale(.97); pointer-events: none; }
+  #qr h2 { margin: 0 0 2px; font-size: 16px; letter-spacing: -.01em; }
+  #qr p { margin: 0 0 14px; color: var(--mute); font-size: 13px; }
+  .qrbox { background: #fff; border-radius: 14px; padding: 10px; aspect-ratio: 1; display: grid; place-items: center; }
+  .qrbox img { width: 100%; height: 100%; image-rendering: pixelated; display: block; }
+  .qrbox .none { color: #333; text-align: center; font-size: 13px; padding: 20px; }
+  #url { margin-top: 12px; padding: 10px 12px; background: rgba(255,255,255,.06); border-radius: 10px; font: 600 13px ui-monospace, SFMono-Regular, Menlo, monospace; color: #dfe3ff; word-break: break-all; cursor: copy; }
+  #nets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  #nets button { padding: 5px 10px; border-radius: 999px; font-size: 12px; color: var(--mute); border: 1px solid var(--line); }
+  #nets button.on { color: var(--text); border-color: var(--accent); background: rgba(107,140,255,.15); }
+  .x { position: absolute; top: 12px; right: 12px; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: var(--mute); }
+  .x:hover { background: rgba(255,255,255,.08); color: var(--text); }
+  .steps { margin: 14px 0 0; padding: 0; list-style: none; counter-reset: s; display: grid; gap: 7px; }
+  .steps li { counter-increment: s; display: flex; gap: 10px; align-items: center; color: var(--mute); font-size: 12.5px; }
+  .steps li::before { content: counter(s); flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; background: rgba(255,255,255,.08); color: var(--text); }
+
+  /* dock */
+  #dock { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 4px; padding: 6px;
+    background: var(--panel); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
+  .db { height: 40px; min-width: 40px; padding: 0 12px; border-radius: 11px; display: flex; align-items: center; gap: 8px; color: #d6d9e2; font-weight: 600; font-size: 13px; white-space: nowrap; }
+  .db:hover { background: rgba(255,255,255,.08); color: #fff; }
+  .db:disabled { opacity: .3; pointer-events: none; }
+  .db svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .db kbd { font: 600 10.5px ui-monospace, Menlo, monospace; color: var(--mute); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
+  .dsep { width: 1px; height: 24px; background: var(--line); margin: 0 4px; }
+  #pageLabel { min-width: 64px; text-align: center; color: var(--mute); font-weight: 700; font-variant-numeric: tabular-nums; }
+
+  #toast { position: fixed; left: 50%; top: 18px; transform: translate(-50%, calc(-100% - 30px)); z-index: 9; padding: 11px 18px; background: var(--panel); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--line); border-radius: 12px; font-weight: 600; transition: transform .3s; }
+  #toast.show { transform: translate(-50%, 0); }
+
+  body.clean #top, body.clean #qr { display: none; }
+  @media (max-width: 760px) { #qr { width: 240px; } .db span.lbl { display: none; } }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+
+<div id="top" class="chrome">
+  <div class="brand"><img src="/icon.svg" alt="">AirPresent</div>
+  <div class="chip" id="tabletChip"><i></i><span>Waiting for tablet</span></div>
+</div>
+
+<aside id="qr" class="chrome">
+  <button class="x" id="qrClose" title="Hide (Q)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <h2>Connect your tablet</h2>
+  <p>Scan with the tablet's camera to open the canvas.</p>
+  <div class="qrbox" id="qrbox"><div class="none">Looking for your network…</div></div>
+  <div id="url" title="Click to copy">—</div>
+  <div id="nets"></div>
+  <ol class="steps">
+    <li>Same Wi-Fi — or Mac joined to the tablet's hotspot</li>
+    <li>Scan the code, or type the address in Chrome</li>
+    <li>Write with your S Pen — it appears here live</li>
+  </ol>
+</aside>
+
+<nav id="dock" class="chrome">
+  <button class="db" id="prev" title="Previous page (←)"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+  <span id="pageLabel">1 / 1</span>
+  <button class="db" id="next" title="Next page (→)"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+  <div class="dsep"></div>
+  <button class="db" id="qrBtn" title="Show / hide QR"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="6" height="6" rx="1"/><rect x="14.5" y="3.5" width="6" height="6" rx="1"/><rect x="3.5" y="14.5" width="6" height="6" rx="1"/><path d="M14.5 14.5h2v2M20.5 14.5v6h-6M17.5 18h0"/></svg><span class="lbl" id="qrLbl">Hide QR</span><kbd>Q</kbd></button>
+  <button class="db" id="fsBtn" title="Fullscreen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span class="lbl">Fullscreen</span><kbd>F</kbd></button>
+  <div class="dsep"></div>
+  <button class="db" id="pngBtn" title="Save this page as PNG"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span class="lbl">Save PNG</span></button>
+  <button class="db" id="newBtn" title="Start a new board"><svg viewBox="0 0 24 24"><path d="M14 3.5H7a2 2 0 00-2 2v13a2 2 0 002 2h10a2 2 0 002-2V8.5z"/><path d="M14 3.5v5h5M12 12v5M9.5 14.5h5"/></svg><span class="lbl">New board</span></button>
+</nav>
+
+<div id="toast"></div>
+
+<script src="/ink.js"></script>
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+let idleTimer = 0, toastTimer = 0;
+const params = new URLSearchParams(location.search);
+const clean = params.has('clean') || location.hash === '#clean';
+if (clean) document.body.classList.add('clean');
+if (params.get('bg') === 'white') document.body.classList.add('paperbg');
+
+// ── board ──
+let hover = null;
+const board = new AirInk.Board($('#stage'), { margin: 0, overlay: drawHover, onChange: updatePager });
+function drawHover(ctx) { // where the S Pen is hovering — lets the audience follow before ink lands
+  if (!hover) return false;
+  const age = performance.now() - hover.t;
+  if (age > 1200) { hover = null; return false; }
+  const a = age < 900 ? 1 : 1 - (age - 900) / 300;
+  ctx.save();
+  ctx.fillStyle = `rgba(47,107,255,${0.18 * a})`; ctx.strokeStyle = `rgba(47,107,255,${0.85 * a})`; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.arc(hover.x, hover.y, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.restore();
+  return true;
+}
+
+// ── link ──
+let tablets = 0, qrAuto = true, everTablet = false;
+const link = new AirInk.Link('host', {
+  message(m) {
+    if (m.t === 'peers') return onPeers(m);
+    if (m.t === 'hover') { hover = m.x == null ? null : { x: m.x, y: m.y, t: performance.now() }; board.markOverlay(); return; }
+    if (m.t === 'begin' || m.t === 'laser') hover = null;
+    board.apply(m);
+  },
+  status(s) { renderChip(s); },
+});
+
+function onPeers(p) {
+  const was = tablets; tablets = p.tablets;
+  if (tablets > was) {
+    toast(tablets > 1 ? `${tablets} tablets connected` : 'Tablet connected');
+    if (qrAuto && !everTablet) setQR(false, true); // first connection: get the QR out of the way
+    everTablet = true;
+  } else if (tablets < was) toast('Tablet disconnected — it will reconnect automatically');
+  renderChip(link.state);
+}
+function renderChip(state) {
+  const chip = $('#tabletChip'), txt = chip.querySelector('span');
+  chip.className = 'chip';
+  if (state !== 'online') { chip.classList.add('bad'); txt.textContent = 'Reconnecting to AirPresent…'; }
+  else if (tablets) { chip.classList.add('ok'); txt.textContent = tablets > 1 ? `${tablets} tablets live` : 'Tablet live'; }
+  else txt.textContent = everTablet ? 'Tablet reconnecting…' : 'Waiting for tablet';
+}
+
+// ── QR / network ──
+let addrs = [], pick = localStorage.getItem('airpresent.iface') || '', lastKey = '';
+async function loadInfo() {
+  try {
+    const info = await (await fetch('/api/info', { cache: 'no-store' })).json();
+    addrs = info.addresses || [];
+    const key = addrs.map((a) => a.url).join('|');
+    if (key !== lastKey) { lastKey = key; renderQR(); }
+  } catch { /* server restarting — the link reconnects on its own */ }
+}
+function renderQR() {
+  const box = $('#qrbox'), nets = $('#nets');
+  nets.innerHTML = '';
+  if (!addrs.length) {
+    box.innerHTML = '<div class="none"><b>No network</b><br>Join Wi-Fi, or connect your Mac to the tablet\'s hotspot. This updates automatically.</div>';
+    $('#url').textContent = '—';
+    return;
+  }
+  const cur = addrs.find((a) => a.iface === pick) || addrs[0];
+  box.innerHTML = `<img alt="QR code for ${cur.url}" src="/qr.svg?u=${encodeURIComponent(cur.url)}">`;
+  $('#url').textContent = cur.url.replace(/^http:\/\//, '');
+  if (addrs.length > 1) addrs.forEach((a) => {
+    const b = document.createElement('button');
+    b.textContent = `${a.iface} · ${a.address}`; b.className = a === cur ? 'on' : '';
+    b.onclick = () => { pick = a.iface; localStorage.setItem('airpresent.iface', pick); renderQR(); };
+    nets.appendChild(b);
+  });
+}
+$('#url').onclick = () => { const t = $('#url').textContent; if (t !== '—' && navigator.clipboard) navigator.clipboard.writeText('http://' + t).then(() => toast('Address copied')); };
+loadInfo(); setInterval(loadInfo, 4000);
+
+let qrShown = !clean;
+function setQR(show, auto) {
+  qrShown = show; if (!auto) qrAuto = false;
+  $('#qr').classList.toggle('hidden', !show);
+  $('#qrLbl').textContent = show ? 'Hide QR' : 'Show QR';
+  if (show) document.body.classList.remove('clean');
+  poke();
+}
+setQR(qrShown, true);
+$('#qrBtn').onclick = () => setQR(!qrShown);
+$('#qrClose').onclick = () => setQR(false);
+
+// ── controls ──
+function toggleFS() {
+  if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  else { const el = document.documentElement; (el.requestFullscreen || el.webkitRequestFullscreen).call(el); }
+}
+$('#fsBtn').onclick = toggleFS;
+function go(p) { if (p < 0) return; board.goto(p, Math.max(board.count, p + 1)); link.send({ t: 'goto', page: p }); }
+$('#prev').onclick = () => go(board.current - 1);
+$('#next').onclick = () => go(board.current + 1);
+function updatePager() {
+  $('#pageLabel').textContent = `${board.current + 1} / ${board.count}`;
+  $('#prev').disabled = board.current === 0;
+}
+$('#pngBtn').onclick = () => {
+  const a = document.createElement('a');
+  a.href = board.snapshot();
+  a.download = `AirPresent-${new Date().toISOString().slice(0, 10)}-page-${board.current + 1}.png`;
+  a.click();
+};
+$('#newBtn').onclick = () => { if (confirm('Start a new board? All pages will be cleared for everyone.')) link.send({ t: 'reset' }); };
+
+document.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key;
+  if (k === 'q' || k === 'Q') setQR(!qrShown);
+  else if (k === 'f' || k === 'F') toggleFS();
+  else if (k === 'ArrowRight' || k === 'PageDown' || k === 'ArrowDown') { e.preventDefault(); go(board.current + 1); } // works with presentation clickers
+  else if (k === 'ArrowLeft' || k === 'PageUp' || k === 'ArrowUp') { e.preventDefault(); go(board.current - 1); }
+  else return;
+  poke();
+});
+
+// auto-hide chrome while presenting
+function poke() {
+  document.body.classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { if (!qrShown) document.body.classList.add('idle'); }, 2500);
+}
+['mousemove', 'mousedown', 'touchstart'].forEach((ev) => document.addEventListener(ev, poke, { passive: true }));
+poke();
+
+function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2400); }
+</script>
+</body>
+</html>

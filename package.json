@@ -1,0 +1,13 @@
+{
+  "name": "airpresent",
+  "version": "1.0.0",
+  "description": "Local wireless whiteboard: write on an Android tablet with an S Pen, mirror it live on your Mac or inside PowerPoint.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "cert": "node server.js --make-cert",
+    "reset": "node server.js --reset"
+  },
+  "engines": { "node": ">=18" },
+  "license": "MIT"
+}

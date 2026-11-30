@@ -1,0 +1,487 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#eceef2">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="icon" href="/icon.svg">
+<title>AirPresent · Canvas</title>
+<style>
+  :root {
+    --bg: #e9ebf0; --bar: rgba(255,255,255,.92); --ink: #1d1d1f; --mute: #6e6e73; --line: rgba(0,0,0,.08);
+    --accent: #2f6bff; --accent-soft: #e6eeff; --danger: #e5322d; --r: 18px;
+    --shadow: 0 8px 30px rgba(20,25,40,.14), 0 1px 3px rgba(20,25,40,.08);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink);
+    font: 500 14px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Samsung One", sans-serif;
+    touch-action: none; overscroll-behavior: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #stage { position: fixed; inset: 0; touch-action: none; }
+  .ap-page { position: absolute; background: #fff; border-radius: 6px; box-shadow: 0 2px 6px rgba(0,0,0,.06), 0 12px 40px rgba(20,25,40,.10); overflow: hidden; }
+  .ap-layer { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+
+  /* toolbar */
+  #bar { position: fixed; left: 50%; transform: translateX(-50%); z-index: 10; display: flex; align-items: center; gap: 2px;
+    padding: 6px; background: var(--bar); backdrop-filter: blur(18px) saturate(1.6); -webkit-backdrop-filter: blur(18px) saturate(1.6);
+    border-radius: var(--r); box-shadow: var(--shadow); max-width: calc(100vw - 16px); overflow-x: auto; scrollbar-width: none;
+    transition: top .25s, bottom .25s; }
+  #bar::-webkit-scrollbar { display: none; }
+  #bar.top { top: max(10px, env(safe-area-inset-top)); }
+  #bar.bottom { bottom: max(10px, env(safe-area-inset-bottom)); }
+  .grp { display: flex; align-items: center; gap: 2px; flex: none; }
+  .sep { width: 1px; height: 26px; background: var(--line); margin: 0 6px; flex: none; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; touch-action: manipulation; }
+  .ib { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; color: #3a3a3c; position: relative; flex: none; transition: background .15s, color .15s, transform .1s; }
+  .ib svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .ib:active { transform: scale(.92); }
+  .ib.on { background: var(--accent-soft); color: var(--accent); }
+  .ib:disabled { opacity: .3; pointer-events: none; }
+  .ib .tick { position: absolute; bottom: 5px; left: 50%; width: 14px; height: 3px; margin-left: -7px; border-radius: 2px; background: currentColor; opacity: 0; }
+  .tool.on .tick { opacity: 1; }
+  .tool[data-tool=pen] .tick, .tool[data-tool=hl] .tick { background: var(--tc, currentColor); }
+  .ib .more { position: absolute; right: 4px; bottom: 4px; width: 0; height: 0; border-left: 5px solid transparent; border-bottom: 5px solid currentColor; opacity: 0; }
+  .tool.on .more { opacity: .55; }
+
+  .sw { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; flex: none; margin: 0 1px; }
+  .sw i { width: 24px; height: 24px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); transition: transform .15s; }
+  .sw.on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--c); }
+  .sw.on i { transform: scale(.82); }
+  .sz { width: 34px; height: 44px; display: grid; place-items: center; border-radius: 10px; flex: none; }
+  .sz i { border-radius: 50%; background: var(--sc, #1d1d1f); display: block; }
+  .sz.on { background: #f0f1f4; box-shadow: inset 0 0 0 1.5px var(--accent); }
+  .dim { opacity: .28; pointer-events: none; }
+  .hide { display: none !important; }
+
+  #pageLabel { min-width: 56px; text-align: center; font-variant-numeric: tabular-nums; color: var(--mute); font-weight: 600; }
+  #net { width: 10px; height: 10px; border-radius: 50%; background: #c7c7cc; margin: 0 10px 0 6px; flex: none; transition: background .3s; }
+  #net.online { background: #22c55e; box-shadow: 0 0 0 4px rgba(34,197,94,.18); }
+  #net.connecting { background: #f59e0b; animation: pulse 1s infinite; }
+  #net.offline { background: var(--danger); animation: pulse .8s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+
+  /* popover */
+  .pop { position: fixed; z-index: 20; background: #fff; border-radius: 16px; box-shadow: var(--shadow); padding: 12px; min-width: 230px;
+    opacity: 0; transform: translateY(-6px) scale(.98); pointer-events: none; transition: opacity .15s, transform .15s; }
+  .pop.open { opacity: 1; transform: none; pointer-events: auto; }
+  .pop h4 { margin: 2px 4px 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--mute); }
+  .seg { display: flex; background: #f0f1f4; border-radius: 11px; padding: 3px; gap: 3px; }
+  .seg button { flex: 1; height: 38px; border-radius: 9px; font-weight: 600; color: #3a3a3c; }
+  .seg button.on { background: #fff; color: var(--accent); box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+  .wide { width: 100%; height: 42px; margin-top: 10px; border-radius: 11px; font-weight: 600; color: var(--danger); background: #fdecec; }
+
+  /* banner + toast */
+  #banner { position: fixed; left: 50%; bottom: 20px; transform: translate(-50%, calc(100% + 40px)); z-index: 30; background: #1d1d1f; color: #fff;
+    padding: 12px 18px; border-radius: 14px; display: flex; gap: 10px; align-items: center; box-shadow: var(--shadow); transition: transform .3s; }
+  #banner.show { transform: translate(-50%, 0); }
+  #banner .spin { width: 16px; height: 16px; border: 2px solid rgba(255,255,255,.3); border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, calc(100% + 40px)); z-index: 31; background: #1d1d1f; color: #fff; border-radius: 14px;
+    padding: 6px 6px 6px 18px; display: flex; align-items: center; gap: 14px; min-height: 48px; box-shadow: var(--shadow); transition: transform .25s; max-width: 90vw; }
+  #toast.show { transform: translate(-50%, 0); }
+  #toast button { color: #8fb1ff; font-weight: 700; padding: 10px 14px; border-radius: 10px; }
+  #toast button:empty { display: none; }
+  body.barBottom #banner, body.barBottom #toast { bottom: auto; top: 20px; }
+  body.barBottom #banner { transform: translate(-50%, calc(-100% - 40px)); } body.barBottom #banner.show { transform: translate(-50%, 0); }
+  body.barBottom #toast { transform: translate(-50%, calc(-100% - 40px)); } body.barBottom #toast.show { transform: translate(-50%, 0); }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+
+<div id="bar" class="top" role="toolbar" aria-label="Drawing tools">
+  <button class="ib" id="grip" title="Move toolbar"><svg viewBox="0 0 24 24"><circle cx="9" cy="6" r=".9"/><circle cx="15" cy="6" r=".9"/><circle cx="9" cy="12" r=".9"/><circle cx="15" cy="12" r=".9"/><circle cx="9" cy="18" r=".9"/><circle cx="15" cy="18" r=".9"/></svg></button>
+  <div class="grp" id="tools">
+    <button class="ib tool" data-tool="pen" title="Pen"><svg viewBox="0 0 24 24"><path d="M4 20l1.2-4.6L15.6 5a2.1 2.1 0 013 3L8.2 18.4 4 20z"/><path d="M13.8 6.8l3.4 3.4"/></svg><span class="tick"></span></button>
+    <button class="ib tool" data-tool="hl" title="Highlighter"><svg viewBox="0 0 24 24"><path d="M9.5 14.5l-2.8 2.8H3.8l1.9-1.9v-2.9l8.6-8.6a2 2 0 012.8 0l1.6 1.6a2 2 0 010 2.8l-8.4 8.6z"/><path d="M6 11l7 7"/><path d="M13 21h8"/></svg><span class="tick"></span></button>
+    <button class="ib tool" data-tool="erase" title="Eraser (tap again for options)"><svg viewBox="0 0 24 24"><path d="M8.6 20H20"/><path d="M4.7 13.9l9.2-9.2a2 2 0 012.8 0l2.6 2.6a2 2 0 010 2.8L11 18.5a5 5 0 01-3.5 1.5H7.6L4.7 17.1a2.2 2.2 0 010-3.2z"/><path d="M9 9.6l5.4 5.4"/></svg><span class="tick"></span><span class="more"></span></button>
+    <button class="ib tool" data-tool="laser" title="Laser pointer"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg><span class="tick"></span></button>
+  </div>
+  <div class="sep"></div>
+  <div class="grp" id="colors"></div>
+  <div class="sep" id="colorsSep"></div>
+  <div class="grp" id="sizes"></div>
+  <div class="sep" id="sizesSep"></div>
+  <div class="grp">
+    <button class="ib" id="undo" title="Undo" disabled><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 010 11H11"/></svg></button>
+    <button class="ib" id="redo" title="Redo" disabled><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 000 11H13"/></svg></button>
+    <button class="ib" id="clear" title="Clear page"><svg viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9.5 7V4.8h5V7"/><path d="M6.5 7l.9 12.2a1.5 1.5 0 001.5 1.3h6.2a1.5 1.5 0 001.5-1.3L17.5 7"/><path d="M10.2 11v5.5M13.8 11v5.5"/></svg></button>
+  </div>
+  <div class="sep"></div>
+  <div class="grp">
+    <button class="ib" id="prev" title="Previous page"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+    <span id="pageLabel">1 / 1</span>
+    <button class="ib" id="next" title="Next page"><svg viewBox="0 0 24 24"><path id="nextIcon" d="M9 18l6-6-6-6"/></svg></button>
+  </div>
+  <div class="sep"></div>
+  <div class="grp">
+    <button class="ib" id="finger" title="Draw with finger"><svg viewBox="0 0 24 24"><path d="M8.5 13.5V5.7a1.6 1.6 0 013.2 0V12"/><path d="M11.7 11.4V9.6a1.6 1.6 0 013.2 0V12"/><path d="M14.9 10.8a1.6 1.6 0 013.2 0V12"/><path d="M18.1 11.6a1.6 1.6 0 013.2 0V15a7 7 0 01-7 7h-1.6a7 7 0 01-5.6-2.8L4 15.6a1.6 1.6 0 012.5-2L8.5 16"/></svg></button>
+    <button class="ib" id="fs" title="Fullscreen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    <span id="net" title="Connecting…"></span>
+  </div>
+</div>
+
+<div class="pop" id="eraserPop">
+  <h4>Eraser</h4>
+  <div class="seg" id="eraseMode">
+    <button data-mode="stroke">Erase by stroke</button>
+    <button data-mode="area">Erase by area</button>
+  </div>
+  <button class="wide" id="clearAll">Clear page</button>
+</div>
+
+<div id="banner"><span class="spin"></span><span id="bannerText">Reconnecting to your Mac…</span></div>
+<div id="toast"><span id="toastText"></span><button id="toastBtn"></button></div>
+
+<script src="/ink.js"></script>
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+let toastTimer = 0, peerInfo = null, offlineTimer = 0;
+const { Board, Link, PAGE_W } = AirInk;
+
+// ── preferences ──
+const SIZES = { pen: [2.2, 4.2, 8], hl: [16, 28, 44], erase: [18, 40, 80] };
+const COLORS = [['#1d1d1f', 'Black'], ['#e5322d', 'Red'], ['#1f6bff', 'Blue'], ['#14a052', 'Green'], ['#ffd21f', 'Yellow']];
+const prefs = Object.assign(
+  { tool: 'pen', color: { pen: '#1d1d1f', hl: '#ffd21f' }, size: { pen: 1, hl: 1, erase: 1 }, eraseMode: 'stroke', finger: true, fingerSet: false, bar: 'top' },
+  JSON.parse(localStorage.getItem('airpresent.prefs') || '{}'));
+const savePrefs = () => localStorage.setItem('airpresent.prefs', JSON.stringify(prefs));
+
+// ── board + link ──
+let cursor = null;
+const board = new Board($('#stage'), { margin: 14, overlay: drawCursor, onChange: updatePager });
+const link = new Link('draw', { message: onMessage, status: onStatus });
+const gestures = new Map(); // pointerId -> gesture
+let penDown = 0, lastPenT = -1e9;
+
+function onMessage(m) {
+  if (m.t === 'history') { $('#undo').disabled = !m.undo; $('#redo').disabled = !m.redo; return; }
+  if (m.t === 'peers') { netTitle(m); return; }
+  if (m.t === 'init') {
+    board.apply(m);
+    if (m.history) onMessage(m.history);
+    // Keep strokes that are still being drawn across a reconnect.
+    for (const g of gestures.values()) if (g.s) {
+      const found = board.index.get(g.s.id), pg = board.pages[g.s.page];
+      if (found && pg) { pg.strokes[pg.strokes.indexOf(found)] = g.s; board.index.set(g.s.id, g.s); }
+    }
+    board.redraw();
+    return;
+  }
+  board.apply(m);
+}
+
+function onStatus(s) {
+  $('#net').className = s;
+  netTitle(peerInfo);
+  clearTimeout(offlineTimer);
+  if (s === 'online') $('#banner').classList.remove('show');
+  else offlineTimer = setTimeout(() => $('#banner').classList.add('show'), 900);
+}
+function netTitle(p) {
+  if (p) peerInfo = p;
+  const st = link.state;
+  $('#net').title = st === 'online'
+    ? (peerInfo && peerInfo.hosts ? 'Connected · presenter view is live' : 'Connected · open the presenter view on your Mac')
+    : st === 'offline' ? 'Offline — reconnecting…' : 'Connecting…';
+}
+
+// ── input ──
+const stage = $('#stage');
+const rid = () => Math.random().toString(36).slice(2, 9) + (Date.now() % 1e6).toString(36);
+const MIN_D2 = 0.9 * 0.9;
+
+function pressure(e, g, first) {
+  let raw = 0.62; // mouse / finger: a natural mid-weight line
+  if (g.type === 'pen') raw = e.pressure > 0 ? Math.pow(e.pressure, 0.85) : (g.pr || 0.5);
+  g.pr = first ? raw : g.pr * 0.55 + raw * 0.45; // smooth jitter, keep responsiveness
+  return Math.round(g.pr * 100) / 100;
+}
+
+function onFirstPen() {
+  if (prefs.penSeen) return;
+  prefs.penSeen = true;
+  if (!prefs.fingerSet) { prefs.finger = false; renderFinger(); toast('S Pen detected — finger drawing off, palm rejection on'); }
+  savePrefs();
+}
+
+stage.addEventListener('pointerdown', (e) => {
+  closePop();
+  const isPen = e.pointerType === 'pen';
+  if (isPen) {
+    onFirstPen(); penDown++; lastPenT = performance.now();
+    for (const [id, g] of gestures) if (g.type === 'touch') cancelGesture(id, g); // palm touched first
+  } else if (e.pointerType === 'touch') {
+    if (!prefs.finger || penDown || performance.now() - lastPenT < 600) return;    // palm rejection
+    if (Math.max(e.width || 0, e.height || 0) > 44) return;                          // large contact = palm
+    const touching = [...gestures].filter(([, g]) => g.type === 'touch');
+    if (touching.length) { touching.forEach(([id, g]) => cancelGesture(id, g)); return; } // multi-touch ≠ writing
+  } else if (e.button !== 0) return;
+
+  e.preventDefault();
+  try { stage.setPointerCapture(e.pointerId); } catch {}
+  let tool = prefs.tool;
+  if (isPen && (e.buttons & 2 || e.buttons & 32)) tool = 'erase'; // hold S Pen button (or eraser end) to erase
+  const g = { type: e.pointerType, tool, rect: board.page.getBoundingClientRect(), pr: 0.5 };
+  gestures.set(e.pointerId, g);
+  const [x, y] = board.toPage(e, g.rect);
+  g.last = [x, y];
+
+  if (tool === 'laser') {
+    board.laserAdd([x, y]); link.volatile({ t: 'laser', pts: [x, y] });
+    return;
+  }
+  if (tool === 'erase') setCursor(x, y);
+  if (tool === 'erase' && prefs.eraseMode === 'stroke') { g.gid = rid(); eraseAlong(g, x, y); return; }
+
+  const s = {
+    id: rid(), page: board.current, tool,
+    color: tool === 'erase' ? '#ffffff' : prefs.color[tool],
+    size: SIZES[tool][prefs.size[tool]],
+    pts: [x, y, pressure(e, g, true)], done: false,
+  };
+  g.s = s;
+  board.addStroke(s);
+  link.send({ t: 'begin', id: s.id, page: s.page, tool: s.tool, color: s.color, size: s.size, pts: s.pts.slice() });
+}, { passive: false });
+
+let hoverT = 0;
+stage.addEventListener('pointermove', (e) => {
+  const g = gestures.get(e.pointerId);
+  if (!g) { // hovering S Pen: mirror a pointer dot to the presenter, show eraser size
+    if (e.pointerType === 'pen' && !e.buttons) {
+      const r = board.page.getBoundingClientRect(), [x, y] = board.toPage(e, r);
+      if (prefs.tool === 'erase') setCursor(x, y);
+      const t = performance.now();
+      if (t - hoverT > 30) { hoverT = t; link.volatile({ t: 'hover', x, y }); }
+    }
+    return;
+  }
+  e.preventDefault();
+  const list = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
+  const evs = list.length ? list : [e];
+  const out = [];
+  for (const ev of evs) {
+    const [x, y] = board.toPage(ev, g.rect);
+    const dx = x - g.last[0], dy = y - g.last[1];
+    if (dx * dx + dy * dy < MIN_D2) continue;
+    g.last = [x, y];
+    if (g.tool === 'laser') out.push(x, y);
+    else if (g.s) out.push(x, y, pressure(ev, g, false));
+    else eraseAlong(g, x, y);
+  }
+  if (g.tool === 'erase') setCursor(g.last[0], g.last[1]);
+  if (!out.length) return;
+  if (g.tool === 'laser') { board.laserAdd(out); link.volatile({ t: 'laser', pts: out }); return; }
+  for (const v of out) g.s.pts.push(v);
+  g.s._bb = null;
+  board.live(g.s);
+  link.send({ t: 'pts', id: g.s.id, pts: out });
+}, { passive: false });
+
+function endGesture(e) {
+  if (e.pointerType === 'pen') { penDown = Math.max(0, penDown - 1); lastPenT = performance.now(); }
+  const g = gestures.get(e.pointerId);
+  if (!g) return;
+  gestures.delete(e.pointerId);
+  if (g.tool === 'laser') { board.laserBreak(); link.volatile({ t: 'laser-end' }); }
+  else if (g.s) { board.finish(g.s); link.send({ t: 'end', id: g.s.id }); }
+  if (!(e.pointerType === 'pen' && prefs.tool === 'erase')) setCursor(null);
+}
+stage.addEventListener('pointerup', endGesture);
+stage.addEventListener('pointercancel', (e) => {
+  const g = gestures.get(e.pointerId);
+  if (g && g.type === 'touch') { cancelGesture(e.pointerId, g); return; }
+  endGesture(e);
+});
+stage.addEventListener('pointerleave', (e) => {
+  if (e.pointerType === 'pen' && !gestures.has(e.pointerId)) { link.volatile({ t: 'hover', x: null }); setCursor(null); }
+});
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+function cancelGesture(id, g) {
+  gestures.delete(id);
+  if (g.s) { board.remove(g.s.page, [g.s.id]); link.send({ t: 'cancel', page: g.s.page, id: g.s.id }); }
+  setCursor(null);
+}
+
+// ── stroke eraser ──
+function bbox(s) {
+  const p = s.pts; let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
+  for (let i = 0; i < p.length; i += 3) { if (p[i] < a) a = p[i]; if (p[i] > c) c = p[i]; if (p[i + 1] < b) b = p[i + 1]; if (p[i + 1] > d) d = p[i + 1]; }
+  return [a, b, c, d];
+}
+function seg2(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+  let t = L ? ((px - ax) * dx + (py - ay) * dy) / L : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const x = ax + t * dx - px, y = ay + t * dy - py; return x * x + y * y;
+}
+function hits(s, x, y, r) {
+  const bb = s._bb || (s._bb = bbox(s)), R = r + s.size / 2;
+  if (x < bb[0] - R || x > bb[2] + R || y < bb[1] - R || y > bb[3] + R) return false;
+  const p = s.pts, n = (p.length / 3) | 0, R2 = R * R;
+  if (n === 1) return (p[0] - x) ** 2 + (p[1] - y) ** 2 <= R2;
+  for (let i = 3; i < p.length; i += 3) if (seg2(x, y, p[i - 3], p[i - 2], p[i], p[i + 1]) <= R2) return true;
+  return false;
+}
+function eraseAlong(g, x, y) {
+  const r = SIZES.erase[prefs.size.erase] / 2;
+  const [px, py] = g.prevE || [x, y];
+  const steps = Math.max(1, Math.ceil(Math.hypot(x - px, y - py) / (r * 0.5)));
+  const ids = [];
+  for (const s of board.strokes) {
+    if (s.tool === 'erase') continue;
+    for (let k = 1; k <= steps; k++) { const t = k / steps; if (hits(s, px + (x - px) * t, py + (y - py) * t, r)) { ids.push(s.id); break; } }
+  }
+  g.prevE = [x, y];
+  if (!ids.length) return;
+  board.remove(board.current, ids);
+  link.send({ t: 'erase', page: board.current, ids, gid: g.gid });
+  if (navigator.vibrate) navigator.vibrate(4);
+}
+
+function setCursor(x, y) {
+  cursor = x == null ? null : { x, y, r: SIZES.erase[prefs.size.erase] / 2 };
+  board.markOverlay();
+}
+function drawCursor(ctx) {
+  if (!cursor) return false;
+  ctx.save();
+  ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.fillStyle = 'rgba(255,255,255,.35)';
+  ctx.beginPath(); ctx.arc(cursor.x, cursor.y, cursor.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.restore();
+  return false;
+}
+
+// ── toolbar ──
+const colorsEl = $('#colors'), sizesEl = $('#sizes');
+COLORS.forEach(([c, name]) => {
+  const b = document.createElement('button');
+  b.className = 'sw'; b.title = name; b.style.setProperty('--c', c); b.dataset.c = c; b.innerHTML = '<i></i>';
+  b.onclick = () => { const t = prefs.tool === 'hl' ? 'hl' : 'pen'; prefs.color[t] = c; if (prefs.tool !== 'hl') prefs.tool = 'pen'; savePrefs(); renderBar(); };
+  colorsEl.appendChild(b);
+});
+[0, 1, 2].forEach((i) => {
+  const b = document.createElement('button');
+  b.className = 'sz'; b.dataset.i = i; b.title = ['Fine', 'Medium', 'Bold'][i]; b.innerHTML = '<i></i>';
+  b.onclick = () => { prefs.size[prefs.tool] = i; savePrefs(); renderBar(); };
+  sizesEl.appendChild(b);
+});
+document.querySelectorAll('.tool').forEach((b) => b.onclick = () => {
+  const t = b.dataset.tool;
+  if (t === 'erase' && prefs.tool === 'erase') { togglePop(b); return; }
+  prefs.tool = t; savePrefs(); closePop(); renderBar();
+  if (t !== 'erase') setCursor(null);
+});
+
+function renderBar() {
+  const t = prefs.tool;
+  document.querySelectorAll('.tool').forEach((b) => {
+    b.classList.toggle('on', b.dataset.tool === t);
+    if (b.dataset.tool === 'pen' || b.dataset.tool === 'hl') b.style.setProperty('--tc', prefs.color[b.dataset.tool]);
+  });
+  const colored = t === 'pen' || t === 'hl';
+  colorsEl.classList.toggle('dim', !colored);
+  colorsEl.querySelectorAll('.sw').forEach((b) => b.classList.toggle('on', colored && b.dataset.c === prefs.color[t]));
+  const sized = t !== 'laser';
+  sizesEl.classList.toggle('hide', !sized); $('#sizesSep').classList.toggle('hide', !sized);
+  if (sized) {
+    const px = [7, 12, 18];
+    sizesEl.querySelectorAll('.sz').forEach((b, i) => {
+      b.classList.toggle('on', prefs.size[t] === i);
+      const dot = b.firstChild; dot.style.width = dot.style.height = px[i] + 'px';
+      dot.style.background = t === 'erase' ? '#fff' : prefs.color[t];
+      dot.style.boxShadow = t === 'erase' ? 'inset 0 0 0 1.5px #8e8e93' : 'none';
+      dot.style.opacity = t === 'hl' ? 0.6 : 1;
+    });
+  }
+  document.querySelectorAll('#eraseMode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === prefs.eraseMode));
+}
+
+function renderFinger() { $('#finger').classList.toggle('on', prefs.finger); $('#finger').title = prefs.finger ? 'Draw with finger: on' : 'Draw with finger: off (pen only)'; }
+$('#finger').onclick = () => { prefs.finger = !prefs.finger; prefs.fingerSet = true; savePrefs(); renderFinger(); toast(prefs.finger ? 'Finger drawing on' : 'Pen only — palm rejection on'); };
+
+// eraser popover
+const pop = $('#eraserPop');
+function togglePop(anchor) {
+  if (pop.classList.contains('open')) return closePop();
+  const r = anchor.getBoundingClientRect(), w = 250;
+  pop.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px';
+  pop.style.width = w + 'px';
+  if (prefs.bar === 'top') { pop.style.top = r.bottom + 10 + 'px'; pop.style.bottom = ''; }
+  else { pop.style.bottom = innerHeight - r.top + 10 + 'px'; pop.style.top = ''; }
+  pop.classList.add('open');
+}
+function closePop() { pop.classList.remove('open'); }
+document.querySelectorAll('#eraseMode button').forEach((b) => b.onclick = () => { prefs.eraseMode = b.dataset.mode; savePrefs(); renderBar(); setTimeout(closePop, 180); });
+$('#clearAll').onclick = () => { closePop(); clearPage(); };
+
+// actions
+$('#undo').onclick = () => link.send({ t: 'undo' });
+$('#redo').onclick = () => link.send({ t: 'redo' });
+$('#clear').onclick = clearPage;
+function clearPage() {
+  if (!board.strokes.some((s) => s.done)) { toast('This page is already empty'); return; }
+  board.setPage(board.current, board.strokes.filter((s) => !s.done));
+  link.send({ t: 'clear', page: board.current });
+  toast('Page cleared', 'Undo', () => link.send({ t: 'undo' }));
+}
+function go(page) {
+  if (page < 0) return;
+  board.goto(page, Math.max(board.count, page + 1));
+  link.send({ t: 'goto', page });
+}
+$('#prev').onclick = () => go(board.current - 1);
+$('#next').onclick = () => go(board.current + 1);
+function updatePager() {
+  $('#pageLabel').textContent = `${board.current + 1} / ${board.count}`;
+  $('#prev').disabled = board.current === 0;
+  const last = board.current === board.count - 1;
+  $('#nextIcon').setAttribute('d', last ? 'M12 5v14M5 12h14' : 'M9 18l6-6-6-6');
+  $('#next').title = last ? 'New page' : 'Next page';
+}
+
+$('#fs').onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => toast('Fullscreen not available in this browser'));
+};
+
+// toolbar position (top / bottom)
+function placeBar() {
+  const bar = $('#bar');
+  bar.className = prefs.bar;
+  document.body.classList.toggle('barBottom', prefs.bar === 'bottom');
+  const h = bar.offsetHeight + 16;
+  board.setInsets(prefs.bar === 'top' ? { top: h, bottom: 0 } : { top: 0, bottom: h });
+}
+$('#grip').onclick = () => { prefs.bar = prefs.bar === 'top' ? 'bottom' : 'top'; savePrefs(); closePop(); placeBar(); };
+window.addEventListener('resize', () => setTimeout(placeBar, 50));
+
+// keyboard (Bluetooth keyboards / DeX)
+document.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  if (mod && k === 'z') { e.preventDefault(); link.send({ t: e.shiftKey ? 'redo' : 'undo' }); }
+  else if (mod && k === 'y') { e.preventDefault(); link.send({ t: 'redo' }); }
+  else if (k === 'arrowright' || k === 'pagedown') go(board.current + 1);
+  else if (k === 'arrowleft' || k === 'pageup') go(board.current - 1);
+  else if (!mod && { p: 'pen', h: 'hl', e: 'erase', l: 'laser' }[k]) { prefs.tool = { p: 'pen', h: 'hl', e: 'erase', l: 'laser' }[k]; savePrefs(); renderBar(); }
+});
+
+// toast
+function toast(text, action, fn) {
+  $('#toastText').textContent = text;
+  const btn = $('#toastBtn'); btn.textContent = action || '';
+  btn.onclick = () => { $('#toast').classList.remove('show'); fn && fn(); };
+  $('#toast').classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').classList.remove('show'), action ? 4500 : 2200);
+}
+
+// keep the screen awake where the browser allows it
+async function wake() { try { if ('wakeLock' in navigator && !document.hidden) await navigator.wakeLock.request('screen'); } catch {} }
+document.addEventListener('visibilitychange', wake); wake();
+
+renderBar(); renderFinger(); placeBar(); updatePager();
+</script>
+</body>
+</html>
