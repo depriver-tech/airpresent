@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="/icon.svg">
+<!--OFFICE-->
 <title>AirPresent · Presenter View</title>
 <style>
   :root { --bg: #0e0f13; --panel: rgba(28,30,38,.86); --line: rgba(255,255,255,.08); --text: #f2f3f7; --mute: #9aa0ad; --accent: #6b8cff; --ok: #34d399; --warn: #fbbf24; --bad: #f87171; }
@@ -65,11 +66,45 @@
   #toast.show { transform: translate(-50%, 0); }
 
   body.clean #top, body.clean #qr { display: none; }
+  body.addin.clean #dock, body.addin.clean #screenPanel { display: none; }
+
+  /* tablet screen mirror */
+  #mirrorWrap { position: fixed; inset: 0; background: #000; display: none; z-index: 1; }
+  body.screen #mirrorWrap { display: block; }
+  body.screen #prev, body.screen #next, body.screen #pageLabel, body.screen #newBtn { display: none; }
+  #mirror { width: 100%; height: 100%; object-fit: contain; display: block; }
+  #mirrorMsg { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--mute); padding: 40px; }
+  #mirrorMsg div { max-width: 460px; } #mirrorMsg b { display: block; color: var(--text); font-size: 18px; margin-bottom: 8px; }
+  #mirrorMsg button { margin-top: 16px; padding: 10px 16px; border-radius: 10px; background: rgba(107,140,255,.18); color: #dfe3ff; font-weight: 700; }
+  .db .mdot { width: 7px; height: 7px; border-radius: 50%; background: #565b66; flex: none; }
+  .db .mdot.live { background: var(--ok); box-shadow: 0 0 0 3px rgba(52,211,153,.2); }
+  .db .mdot.ready { background: var(--accent); }
+  .db .mdot.error, .db .mdot.unauthorized { background: var(--bad); }
+
+  #screenPanel { position: fixed; inset: 0; z-index: 8; display: none; place-items: center; background: rgba(0,0,0,.45); }
+  #screenPanel.open { display: grid; }
+  .panel { width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; position: relative; padding: 22px; background: #1b1d25; border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 30px 80px rgba(0,0,0,.5); }
+  .panel h2 { margin: 0 0 4px; font-size: 18px; }
+  .panel .sub { margin: 0 0 16px; color: var(--mute); font-size: 13px; }
+  .mstatus { display: flex; gap: 10px; align-items: center; padding: 12px 14px; border-radius: 12px; background: rgba(255,255,255,.05); font-weight: 600; margin-bottom: 16px; }
+  .mstatus .mdot { width: 9px; height: 9px; }
+  .panel ol { margin: 0; padding-left: 20px; display: grid; gap: 10px; color: #c9cdd6; font-size: 13.5px; }
+  .panel ol b { color: var(--text); }
+  .row { display: flex; gap: 8px; margin-top: 8px; }
+  .row input { flex: 1; min-width: 0; height: 38px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line); background: rgba(255,255,255,.06); color: var(--text); font: 600 13px ui-monospace, Menlo, monospace; }
+  .row input:focus { outline: none; border-color: var(--accent); }
+  .row button { height: 38px; padding: 0 16px; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 700; }
+  .row button:disabled { opacity: .5; }
+  .note { margin-top: 6px; font-size: 12.5px; color: var(--mute); min-height: 16px; }
+  .note.ok { color: var(--ok); } .note.bad { color: var(--bad); }
+  .check { display: flex; gap: 10px; align-items: center; margin-top: 16px; color: #c9cdd6; font-size: 13.5px; cursor: pointer; }
+  .check input { width: 16px; height: 16px; accent-color: var(--accent); }
   @media (max-width: 760px) { #qr { width: 240px; } .db span.lbl { display: none; } }
 </style>
 </head>
 <body>
 <div id="stage"></div>
+<div id="mirrorWrap"><canvas id="mirror"></canvas><div id="mirrorMsg"><div><b id="mmTitle">Tablet screen</b><span id="mmText"></span><br><button id="mmSetup">Set up screen mirroring</button></div></div></div>
 
 <div id="top" class="chrome">
   <div class="brand"><img src="/icon.svg" alt="">AirPresent</div>
@@ -95,6 +130,9 @@
   <span id="pageLabel">1 / 1</span>
   <button class="db" id="next" title="Next page (→)"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
   <div class="dsep"></div>
+  <button class="db" id="viewBtn" title="Switch between whiteboard and tablet screen (M)"><span class="mdot" id="mdot"></span><span class="lbl" id="viewLbl">Tablet screen</span><kbd>M</kbd></button>
+  <button class="db" id="setupBtn" title="Screen mirroring setup"><svg viewBox="0 0 24 24"><rect x="5" y="2.5" width="14" height="19" rx="2.5"/><path d="M10 18.5h4"/></svg></button>
+  <div class="dsep"></div>
   <button class="db" id="qrBtn" title="Show / hide QR"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="6" height="6" rx="1"/><rect x="14.5" y="3.5" width="6" height="6" rx="1"/><rect x="3.5" y="14.5" width="6" height="6" rx="1"/><path d="M14.5 14.5h2v2M20.5 14.5v6h-6M17.5 18h0"/></svg><span class="lbl" id="qrLbl">Hide QR</span><kbd>Q</kbd></button>
   <button class="db" id="fsBtn" title="Fullscreen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span class="lbl">Fullscreen</span><kbd>F</kbd></button>
   <div class="dsep"></div>
@@ -104,11 +142,29 @@
 
 <div id="toast"></div>
 
+<div id="screenPanel"><div class="panel">
+  <button class="x" id="panelClose" title="Close"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <h2>Mirror the tablet screen</h2>
+  <p class="sub">Show anything on the tablet — Samsung Notes, PDFs, any app — live on this screen and in PowerPoint.</p>
+  <div class="mstatus"><span class="mdot" id="pdot"></span><span id="ptext">Checking…</span></div>
+  <ol>
+    <li>On the tablet, turn on <b>Developer options</b> once: Settings → About tablet → Software information → tap <b>Build number</b> 7 times.</li>
+    <li>Settings → Developer options → <b>Wireless debugging</b> → On → <b>Pair device with pairing code</b>. Enter what it shows:
+      <div class="row"><input id="pairHost" placeholder="IP address &amp; port  e.g. 192.168.1.42:37123" autocomplete="off"><input id="pairCode" placeholder="6-digit code" maxlength="6" inputmode="numeric" style="max-width:130px" autocomplete="off"><button id="pairBtn">Pair</button></div>
+      <div class="note" id="pairNote"></div></li>
+    <li>Usually it connects by itself. If not, enter the IP address &amp; port from the main <b>Wireless debugging</b> screen:
+      <div class="row"><input id="connHost" placeholder="e.g. 192.168.1.42:41567" autocomplete="off"><button id="connBtn">Connect</button></div>
+      <div class="note" id="connNote"></div></li>
+    <li>Or simply plug the tablet in with a USB cable and turn on <b>USB debugging</b>. Tap <b>Allow</b> on the tablet when asked.</li>
+  </ol>
+  <label class="check"><input type="checkbox" id="autoView"> Switch to the tablet screen automatically when it's live</label>
+</div></div>
+
 <script src="/ink.js"></script>
 <script>
 'use strict';
 const $ = (s) => document.querySelector(s);
-let idleTimer = 0, toastTimer = 0;
+let idleTimer = 0, toastTimer = 0, mstate = { state: 'off' };
 const params = new URLSearchParams(location.search);
 const clean = params.has('clean') || location.hash === '#clean';
 if (clean) document.body.classList.add('clean');
@@ -134,11 +190,14 @@ let tablets = 0, qrAuto = true, everTablet = false;
 const link = new AirInk.Link('host', {
   message(m) {
     if (m.t === 'peers') return onPeers(m);
+    if (m.t === 'mirror') return onMirror(m);
+    if (m.t === 'init') { lastSub = null; setTimeout(applyView, 0); } // (re)subscribe after every reconnect
     if (m.t === 'hover') { hover = m.x == null ? null : { x: m.x, y: m.y, t: performance.now() }; board.markOverlay(); return; }
     if (m.t === 'begin' || m.t === 'laser') hover = null;
     board.apply(m);
   },
   status(s) { renderChip(s); },
+  binary(buf) { onFrame(buf); },
 });
 
 function onPeers(p) {
@@ -155,6 +214,7 @@ function renderChip(state) {
   chip.className = 'chip';
   if (state !== 'online') { chip.classList.add('bad'); txt.textContent = 'Reconnecting to AirPresent…'; }
   else if (tablets) { chip.classList.add('ok'); txt.textContent = tablets > 1 ? `${tablets} tablets live` : 'Tablet live'; }
+  else if (mstate.state === 'live') { chip.classList.add('ok'); txt.textContent = 'Tablet screen live'; }
   else txt.textContent = everTablet ? 'Tablet reconnecting…' : 'Waiting for tablet';
 }
 
@@ -201,6 +261,119 @@ setQR(qrShown, true);
 $('#qrBtn').onclick = () => setQR(!qrShown);
 $('#qrClose').onclick = () => setQR(false);
 
+// ── tablet screen mirroring ──
+let view = localStorage.getItem('airpresent.view') || 'auto'; // auto | board | screen
+let lastSub = null, decoder = null, codec = '', needKey = true, ts = 0;
+const mctx = $('#mirror').getContext('2d');
+const showingScreen = () => view === 'screen' || (view === 'auto' && mstate.state === 'live');
+function applyView() {
+  const scr = showingScreen();
+  document.body.classList.toggle('screen', scr);
+  $('#viewLbl').textContent = scr ? 'Whiteboard' : 'Tablet screen';
+  $('#autoView').checked = view === 'auto';
+  const want = view !== 'board';
+  if (want !== lastSub && link.state === 'online') { lastSub = want; link.volatile({ t: 'mirror-sub', on: want }); }
+}
+function setView(v) { view = v; localStorage.setItem('airpresent.view', v); applyView(); }
+$('#viewBtn').onclick = () => setView(showingScreen() ? 'board' : 'screen');
+$('#autoView').onchange = (e) => setView(e.target.checked ? 'auto' : (showingScreen() ? 'screen' : 'board'));
+
+const MSG = {
+  noadb: ['Screen mirroring needs adb', 'Install Android platform tools on this Mac (Android Studio or "brew install --cask android-platform-tools"), then restart AirPresent.'],
+  nodevice: ['Connect your tablet', 'Pair it once with Wireless debugging, or plug it in by USB with USB debugging on.'],
+  unauthorized: ['Allow on the tablet', 'Tap "Allow" on the tablet to let this Mac mirror its screen.'],
+  ready: ['Tablet connected', 'Starting the screen stream…'],
+  starting: ['Starting…', 'Connecting to the tablet screen…'],
+  live: ['Live', ''],
+  error: ['Screen capture stopped', ''],
+};
+function onMirror(m) {
+  const was = mstate.state; mstate = m;
+  const dev = m.device ? m.device.model : 'tablet';
+  const label = { live: `Mirroring ${dev}`, ready: `${dev} connected`, starting: `Starting ${dev}…`, nodevice: 'No tablet connected', unauthorized: 'Waiting for "Allow" on the tablet', noadb: 'adb (Android platform tools) not found', error: 'Error: ' + (m.detail || 'capture stopped') }[m.state] || m.state;
+  for (const id of ['#mdot', '#pdot']) $(id).className = 'mdot ' + m.state;
+  $('#ptext').textContent = label;
+  const [title, text] = MSG[m.state] || ['Tablet screen', ''];
+  $('#mmTitle').textContent = title; $('#mmText').textContent = m.state === 'error' ? (m.detail || '') : text;
+  $('#mirror').style.visibility = m.state === 'live' ? 'visible' : 'hidden';
+  $('#mirrorMsg').style.display = m.state === 'live' ? 'none' : 'grid';
+  if (m.state !== 'live') { needKey = true; }
+  if (m.state === 'live' && was !== 'live') {
+    toast(`Tablet screen live — ${dev}`);
+    if (qrAuto && view !== 'board') setQR(false, true);
+  }
+  applyView();
+  renderChip(link.state);
+}
+function codecFrom(d) {
+  for (let i = 0; i + 6 < d.length; i++) if (d[i] === 0 && d[i + 1] === 0 && d[i + 2] === 1 && (d[i + 3] & 0x1f) === 7) {
+    const h = (x) => x.toString(16).padStart(2, '0'); return 'avc1.' + h(d[i + 4]) + h(d[i + 5]) + h(d[i + 6]);
+  }
+  return null;
+}
+function resetDecoder() {
+  codec = ''; needKey = true;
+  try { if (decoder && decoder.state !== 'closed') decoder.close(); } catch {}
+  decoder = null;
+  link.volatile({ t: 'mirror-key' });
+}
+function onFrame(buf) {
+  if (!('VideoDecoder' in window)) { $('#mmText').textContent = 'This browser cannot decode video — use Chrome or Safari 17+.'; return; }
+  const u = new Uint8Array(buf), key = (u[0] & 1) === 1, data = u.subarray(1);
+  if (key) {
+    const c = codecFrom(data);
+    if (c && (c !== codec || !decoder || decoder.state !== 'configured')) {
+      try { if (decoder && decoder.state !== 'closed') decoder.close(); } catch {}
+      codec = c;
+      decoder = new VideoDecoder({
+        output: (f) => { const cv = $('#mirror'); if (cv.width !== f.displayWidth || cv.height !== f.displayHeight) { cv.width = f.displayWidth; cv.height = f.displayHeight; } mctx.drawImage(f, 0, 0); f.close(); },
+        error: () => resetDecoder(),
+      });
+      decoder.configure({ codec: c, optimizeForLatency: true });
+    }
+  }
+  if (!decoder || decoder.state !== 'configured' || (needKey && !key)) return;
+  if (!key && decoder.decodeQueueSize > 6) { needKey = true; link.volatile({ t: 'mirror-key' }); return; } // fell behind: resync
+  try { decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: (ts += 16667), data })); needKey = false; }
+  catch { resetDecoder(); }
+}
+
+// setup panel
+const openPanel = () => { $('#screenPanel').classList.add('open'); fetch('/api/mirror/status').then((r) => r.json()).then(onMirror).catch(() => {}); };
+const closePanel = () => $('#screenPanel').classList.remove('open');
+$('#setupBtn').onclick = openPanel; $('#mmSetup').onclick = openPanel; $('#panelClose').onclick = closePanel;
+$('#screenPanel').onclick = (e) => { if (e.target.id === 'screenPanel') closePanel(); };
+async function mirrorPost(url, body, note, btn) {
+  const n = $(note); n.className = 'note'; n.textContent = 'Working…'; $(btn).disabled = true;
+  try {
+    const r = await (await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+    n.className = 'note ' + (r.ok ? 'ok' : 'bad');
+    n.textContent = r.ok ? (url.endsWith('pair') ? 'Paired ✔ — connecting…' : 'Connected ✔') : (r.message || 'Failed');
+  } catch { n.className = 'note bad'; n.textContent = 'AirPresent is not reachable'; }
+  $(btn).disabled = false;
+}
+$('#pairBtn').onclick = () => mirrorPost('/api/mirror/pair', { host: $('#pairHost').value, code: $('#pairCode').value }, '#pairNote', '#pairBtn');
+$('#connBtn').onclick = () => mirrorPost('/api/mirror/connect', { host: $('#connHost').value }, '#connNote', '#connBtn');
+$('#screenPanel').addEventListener('keydown', (e) => e.stopPropagation());
+
+// ── PowerPoint add-in: clean output during the slideshow, full controls while editing ──
+const inAddin = location.pathname === '/addin';
+if (inAddin) {
+  document.body.classList.add('addin');
+  if (window.Office) Office.onReady(() => {
+    try {
+      const doc = Office.context.document;
+      const apply = (v) => {
+        const presenting = v === 'read';
+        document.body.classList.toggle('clean', presenting || clean);
+        if (presenting) { setQR(false, true); closePanel(); }
+      };
+      doc.getActiveViewAsync((r) => apply(r.value));
+      doc.addHandlerAsync(Office.EventType.ActiveViewChanged, (e) => apply(e.activeView));
+    } catch { /* older Office: keep defaults */ }
+  });
+}
+
 // ── controls ──
 function toggleFS() {
   if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
@@ -216,8 +389,9 @@ function updatePager() {
 }
 $('#pngBtn').onclick = () => {
   const a = document.createElement('a');
-  a.href = board.snapshot();
-  a.download = `AirPresent-${new Date().toISOString().slice(0, 10)}-page-${board.current + 1}.png`;
+  const scr = document.body.classList.contains('screen');
+  a.href = scr ? $('#mirror').toDataURL('image/png') : board.snapshot();
+  a.download = `AirPresent-${new Date().toISOString().slice(0, 10)}-${scr ? 'tablet-screen' : 'page-' + (board.current + 1)}.png`;
   a.click();
 };
 $('#newBtn').onclick = () => { if (confirm('Start a new board? All pages will be cleared for everyone.')) link.send({ t: 'reset' }); };
@@ -226,7 +400,10 @@ document.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key;
   if (k === 'q' || k === 'Q') setQR(!qrShown);
+  else if (k === 'm' || k === 'M') setView(showingScreen() ? 'board' : 'screen');
+  else if (k === 'Escape') closePanel();
   else if (k === 'f' || k === 'F') toggleFS();
+  else if (document.body.classList.contains('screen') && /^(Arrow|Page)/.test(k)) return;
   else if (k === 'ArrowRight' || k === 'PageDown' || k === 'ArrowDown') { e.preventDefault(); go(board.current + 1); } // works with presentation clickers
   else if (k === 'ArrowLeft' || k === 'PageUp' || k === 'ArrowUp') { e.preventDefault(); go(board.current - 1); }
   else return;

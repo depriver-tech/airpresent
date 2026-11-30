@@ -8,6 +8,8 @@
  *   node server.js --port 3000     choose the HTTP port (default 3000)
  *   node server.js --reset         start with an empty board
  *   node server.js --make-cert     create a local HTTPS certificate (for PowerPoint Web Viewer)
+ *   node server.js --install       install as a background app + PowerPoint add-in (macOS)
+ *   node server.js --uninstall     remove the background app and the add-in
  */
 'use strict';
 
@@ -17,7 +19,9 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { execFile, execFileSync } = require('child_process');
+const zlib = require('zlib');
+const { execFile, execFileSync, spawnSync } = require('child_process');
+const { Mirror } = require('./mirror');
 
 // ───────────────────────────── config ─────────────────────────────
 const argv = process.argv.slice(2);
@@ -35,6 +39,13 @@ const CERT_PEM = path.join(CERT_DIR, 'cert.pem');
 const MAX_PAGES = 300;
 const MAX_UNDO = 300;
 const TOOLS = new Set(['pen', 'hl', 'erase']);
+const APP_FILES = ['server.js', 'mirror.js', 'ink.js', 'host.html', 'draw.html', 'package.json', 'README.md'];
+const APP_HOME = path.join(os.homedir(), 'Library', 'Application Support', 'AirPresent');
+const LAUNCH_LABEL = 'com.airpresent.server';
+const LAUNCH_PLIST = path.join(os.homedir(), 'Library', 'LaunchAgents', LAUNCH_LABEL + '.plist');
+const WEF_DIR = path.join(os.homedir(), 'Library', 'Containers', 'com.microsoft.Powerpoint', 'Data', 'Documents', 'wef');
+const ADDIN_ID = 'e6c1b0a2-7f4d-4c8e-9b3a-2d5f8a1c7e90';
+const IS_SERVICE = hasFlag('--service');
 
 const C = { dim: '\x1b[2m', b: '\x1b[1m', g: '\x1b[32m', y: '\x1b[33m', c: '\x1b[36m', r: '\x1b[31m', x: '\x1b[0m' };
 const log = (...a) => console.log(`${C.dim}${new Date().toLocaleTimeString()}${C.x}`, ...a);
@@ -286,6 +297,20 @@ function broadcast(msg, except) {
   const data = Buffer.from(JSON.stringify(msg));
   for (const c of clients) if (c !== except && c.ready) c.sendRaw(data);
 }
+// ───────────────────────────── tablet screen mirroring ─────────────────────────────
+const START_CODE = Buffer.from([0, 0, 0, 1]);
+const mirror = new Mirror({
+  onStatus: (st) => { broadcast(st); },
+  onFrame: (key, nals) => {
+    const parts = [Buffer.from([key ? 1 : 0])];
+    for (const n of nals) parts.push(START_CODE, n);
+    const pkt = Buffer.concat(parts);
+    for (const c of clients) if (c.ready && c.mirror) c.sendBinary(pkt);
+  },
+  log: (msg) => log(`${C.c}▣${C.x} ${msg}`),
+});
+mirror.wantedFn = () => { for (const c of clients) if (c.ready && c.mirror) return true; return false; };
+
 function peers() {
   let hosts = 0, tablets = 0;
   for (const c of clients) if (c.ready) c.role === 'host' ? hosts++ : tablets++;
@@ -368,6 +393,8 @@ function handle(c, m) {
     case 'laser-end': broadcast({ t: 'laser-end' }, c); break;
     case 'hover': broadcast({ t: 'hover', x: m.x == null ? null : +m.x, y: +m.y }, c); break;
     case 'ping': c.send({ t: 'pong', ack: seqByKey.get(c.key) || 0 }); break;
+    case 'mirror-sub': { const on = !!m.on; if (on !== c.mirror) { c.mirror = on; mirror.refresh(); } break; }
+    case 'mirror-key': mirror.restart(); break;
   }
 }
 
@@ -385,6 +412,7 @@ class WSClient {
     this.socket = socket; this.role = role; this.key = crypto.randomUUID();
     this.buf = Buffer.alloc(0); this.frags = []; this.alive = true; this.ready = false; this.closed = false;
     this.open = new Set(); // strokes this client is currently drawing
+    this.mirror = false;   // presenter view wants the tablet screen stream
     socket.on('data', (d) => this.feed(d));
     socket.on('close', () => this.onClose());
     socket.on('error', () => socket.destroy());
@@ -425,6 +453,7 @@ class WSClient {
     this.socket.write(Buffer.concat([h, data]));
   }
   sendRaw(buf) { this.frame(0x1, buf); }
+  sendBinary(buf) { if (this.socket.writableLength < 8 * 1024 * 1024) this.frame(0x2, buf); }
   send(obj) { this.frame(0x1, Buffer.from(JSON.stringify(obj))); }
   onMessage(text) {
     let m; try { m = JSON.parse(text); } catch { return; }
@@ -434,6 +463,7 @@ class WSClient {
       if (Array.isArray(m.ops)) for (const op of m.ops) handle(this, op); // replay anything sent while offline
       this.ready = true;
       this.send({ t: 'init', state: board, history: historyMsg() });
+      this.send(mirror.status());
       broadcast(peers());
       log(`${C.g}●${C.x} ${this.role === 'host' ? 'Presenter view' : 'Tablet'} connected ${C.dim}(${this.socket.remoteAddress?.replace('::ffff:', '')})${C.x}`);
       return;
@@ -444,6 +474,7 @@ class WSClient {
     if (this.closed && !clients.has(this)) return;
     this.closed = true; clients.delete(this);
     for (const id of [...this.open]) endStroke(this, id); // commit strokes that were mid-flight
+    if (this.mirror) { this.mirror = false; mirror.refresh(); }
     if (this.ready) {
       broadcast(peers());
       log(`${C.y}○${C.x} ${this.role === 'host' ? 'Presenter view' : 'Tablet'} disconnected`);
@@ -475,6 +506,7 @@ const FILES = {
   '/draw': ['draw.html', 'text/html; charset=utf-8'],
   '/ink.js': ['ink.js', 'text/javascript; charset=utf-8'],
 };
+const OFFICE_JS = '<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>';
 const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b8cff"/><stop offset="1" stop-color="#8a5bff"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#g)"/><path d="M16 44c6-2 9-14 14-20s10-2 7 6-6 12 2 10 10-10 12-12" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
 
@@ -498,8 +530,105 @@ function onRequest(req, res) {
     const text = (url.searchParams.get('u') || '').slice(0, 200);
     try { return send(200, 'image/svg+xml', QR.svg(text || 'AirPresent')); } catch (e) { return send(400, 'text/plain', e.message); }
   }
+  if (p === '/addin') { // PowerPoint add-in: the presenter view + Office.js
+    fs.readFile(path.join(ROOT, 'host.html'), 'utf8', (err, html) => (err ? send(500, 'text/plain', 'Missing host.html')
+      : send(200, 'text/html; charset=utf-8', html.replace('<!--OFFICE-->', OFFICE_JS))));
+    return;
+  }
+  const icon = /^\/icon-(16|32|64|80|128)\.png$/.exec(p);
+  if (icon) return send(200, 'image/png', iconPng(+icon[1]), { 'Cache-Control': 'max-age=86400' });
+  if (p === '/manifest.xml') return send(200, 'application/xml', manifestXml(), { 'Content-Disposition': 'attachment; filename="airpresent-manifest.xml"' });
+  if (p.startsWith('/api/mirror/')) return mirrorApi(req, res, p, send);
   if (p === '/icon.svg' || p === '/favicon.ico') return send(200, 'image/svg+xml', ICON, { 'Cache-Control': 'max-age=86400' });
   send(404, 'text/plain', 'Not found');
+}
+
+// ───────────────────────────── add-in assets ─────────────────────────────
+const CRC = (() => { const t = new Int32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c; } return t; })();
+function crc32(buf) { let c = -1; for (const b of buf) c = CRC[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ -1) >>> 0; }
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type), data]), crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+}
+const iconCache = new Map();
+function iconPng(size) { // rasterises the AirPresent logo (gradient tile + white ink stroke), 4× supersampled
+  if (iconCache.has(size)) return iconCache.get(size);
+  const line = [[16, 44], [22, 40.5], [26, 32], [30, 25], [35, 20.5], [39.5, 22], [38, 30], [33.5, 38], [36, 41.5], [41.5, 38], [46, 33.5], [49, 32]];
+  const seg = (px, py, [ax, ay], [bx, by]) => { const dx = bx - ax, dy = by - ay; let t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy); t = Math.max(0, Math.min(1, t)); return Math.hypot(ax + t * dx - px, ay + t * dy - py); };
+  const raw = Buffer.alloc((size * 4 + 1) * size), S = 4;
+  for (let y = 0; y < size; y++) {
+    raw[y * (size * 4 + 1)] = 0;
+    for (let x = 0; x < size; x++) {
+      let r = 0, g = 0, b = 0, a = 0;
+      for (let sy = 0; sy < S; sy++) for (let sx = 0; sx < S; sx++) {
+        const u = ((x + (sx + 0.5) / S) / size) * 64, v = ((y + (sy + 0.5) / S) / size) * 64;
+        const R = 15, qx = Math.max(R - u, 0, u - (64 - R)), qy = Math.max(R - v, 0, v - (64 - R));
+        if (qx * qx + qy * qy > R * R) continue;
+        let d = Infinity; for (let i = 1; i < line.length; i++) d = Math.min(d, seg(u, v, line[i - 1], line[i]));
+        if (d <= 2.6) { r += 255; g += 255; b += 255; }
+        else { const t = (u + v) / 128; r += 91 + (138 - 91) * t; g += 140 + (91 - 140) * t; b += 255; }
+        a += 255;
+      }
+      const o = y * (size * 4 + 1) + 1 + x * 4, n = S * S;
+      raw[o] = r / n; raw[o + 1] = g / n; raw[o + 2] = b / n; raw[o + 3] = a / n;
+    }
+  }
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(size, 0); ihdr.writeUInt32BE(size, 4); ihdr[8] = 8; ihdr[9] = 6;
+  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk('IHDR', ihdr), pngChunk('IDAT', zlib.deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))]);
+  iconCache.set(size, png);
+  return png;
+}
+
+function manifestXml() {
+  const base = `https://localhost:${HTTPS_PORT}`;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="ContentApp">
+  <Id>${ADDIN_ID}</Id>
+  <Version>1.0.0.0</Version>
+  <ProviderName>AirPresent</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="AirPresent" />
+  <Description DefaultValue="Live tablet ink and tablet screen mirroring on your slide. Write with an S Pen and it appears in the slideshow in real time." />
+  <IconUrl DefaultValue="${base}/icon-32.png" />
+  <HighResolutionIconUrl DefaultValue="${base}/icon-80.png" />
+  <SupportUrl DefaultValue="https://github.com/depriver-tech/airpresent" />
+  <AppDomains>
+    <AppDomain>${base}</AppDomain>
+  </AppDomains>
+  <Hosts>
+    <Host Name="Presentation" />
+  </Hosts>
+  <DefaultSettings>
+    <SourceLocation DefaultValue="${base}/addin" />
+    <RequestedWidth>960</RequestedWidth>
+    <RequestedHeight>540</RequestedHeight>
+  </DefaultSettings>
+  <Permissions>Restricted</Permissions>
+  <AllowSnapshot>true</AllowSnapshot>
+</OfficeApp>
+`;
+}
+
+// Pair / connect a tablet for screen mirroring. Local requests only: these run adb on this Mac.
+function mirrorApi(req, res, p, send) {
+  if (!isLocal(req)) return send(403, 'application/json', JSON.stringify({ ok: false, message: 'Only available on this Mac' }));
+  if (p === '/api/mirror/status') return send(200, 'application/json', JSON.stringify(mirror.status()));
+  if (req.method !== 'POST') return send(405, 'text/plain', 'POST only');
+  let body = '';
+  req.on('data', (d) => { body += d; if (body.length > 2000) req.destroy(); });
+  req.on('end', async () => {
+    let q = {}; try { q = JSON.parse(body || '{}'); } catch { /* empty */ }
+    const host = String(q.host || '').trim(), code = String(q.code || '').trim();
+    if (!/^[\w.-]+:\d{2,5}$/.test(host)) return send(400, 'application/json', JSON.stringify({ ok: false, message: 'Enter IP address and port, e.g. 192.168.43.1:37099' }));
+    let r;
+    if (p === '/api/mirror/pair') {
+      if (!/^\d{6}$/.test(code)) return send(400, 'application/json', JSON.stringify({ ok: false, message: 'The pairing code has 6 digits' }));
+      r = await mirror.pair(host, code);
+    } else if (p === '/api/mirror/connect') r = await mirror.connect(host);
+    else return send(404, 'text/plain', 'Not found');
+    send(200, 'application/json', JSON.stringify(r));
+  });
 }
 
 // ───────────────────────────── HTTPS certificate helper ─────────────────────────────
@@ -516,6 +645,117 @@ function makeCert() {
 }
 if (hasFlag('--make-cert')) { makeCert(); process.exit(0); }
 
+// ───────────────────────────── macOS installer ─────────────────────────────
+const xmlEsc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function launchctl(...a) { return spawnSync('launchctl', a, { encoding: 'utf8' }); }
+function install() {
+  if (process.platform !== 'darwin') { console.error('The installer is for macOS.'); process.exit(1); }
+  const step = (t) => console.log(`  ${C.g}✔${C.x} ${t}`);
+  console.log(`\n  ${C.b}Installing AirPresent${C.x}\n`);
+
+  // 1. app files → ~/Library/Application Support/AirPresent (a location background apps may read)
+  fs.mkdirSync(APP_HOME, { recursive: true });
+  for (const f of APP_FILES) if (path.resolve(ROOT, f) !== path.resolve(APP_HOME, f)) fs.copyFileSync(path.join(ROOT, f), path.join(APP_HOME, f));
+  step(`App installed in ${APP_HOME}`);
+
+  // 2. local HTTPS certificate (PowerPoint only loads https add-ins)
+  const key = path.join(APP_HOME, 'certs', 'key.pem'), pem = path.join(APP_HOME, 'certs', 'cert.pem');
+  if (!fs.existsSync(pem)) {
+    fs.mkdirSync(path.dirname(pem), { recursive: true });
+    const san = ['DNS:localhost', 'IP:127.0.0.1'].join(',');
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-days', '825', '-keyout', key, '-out', pem,
+      '-subj', '/CN=AirPresent Local', '-addext', `subjectAltName=${san}`, '-addext', 'extendedKeyUsage=serverAuth', '-addext', 'basicConstraints=critical,CA:FALSE'], { stdio: 'ignore' });
+    step('HTTPS certificate created');
+  }
+  const verify = spawnSync('security', ['verify-cert', '-c', pem, '-p', 'ssl', '-s', 'localhost'], { encoding: 'utf8' });
+  if (verify.status === 0) step('Certificate already trusted');
+  else {
+    console.log(`  ${C.y}…${C.x} Trusting the certificate — macOS will ask for your password`);
+    const t = spawnSync('security', ['add-trusted-cert', '-r', 'trustRoot', '-p', 'ssl', '-k', path.join(os.homedir(), 'Library/Keychains/login.keychain-db'), pem], { stdio: 'inherit' });
+    if (t.status === 0) step('Certificate trusted');
+    else console.log(`  ${C.r}✖${C.x} Not trusted yet. Run later:\n    security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db "${pem}"`);
+  }
+
+  // 3. PowerPoint add-in (sideloaded manifest)
+  const manifestFile = path.join(APP_HOME, 'airpresent.xml');
+  fs.writeFileSync(manifestFile, manifestXml());
+  if (sideload(manifestFile)) step('PowerPoint add-in registered');
+  else {
+    console.log(`  ${C.y}!${C.x} macOS protects PowerPoint's folder. Two Finder windows are opening:`);
+    console.log(`    drag ${C.b}airpresent.xml${C.x} into PowerPoint's ${C.b}wef${C.x} folder (create a folder named "wef" if it's missing).`);
+    execFile('open', ['-R', manifestFile], () => {});
+    execFile('open', [fs.existsSync(WEF_DIR) ? WEF_DIR : path.dirname(WEF_DIR)], () => {});
+  }
+
+  // 4. background service: starts at login, restarts if it ever stops
+  const adb = require('./mirror').findAdb();
+  const pathEnv = [...new Set([path.dirname(process.execPath), adb && path.dirname(adb), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].filter(Boolean))].join(':');
+  const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>${LAUNCH_LABEL}</string>
+  <key>ProgramArguments</key><array>
+    <string>${xmlEsc(process.execPath)}</string><string>${xmlEsc(path.join(APP_HOME, 'server.js'))}</string>
+    <string>--no-open</string><string>--service</string><string>--port</string><string>${PORT}</string>
+  </array>
+  <key>WorkingDirectory</key><string>${xmlEsc(APP_HOME)}</string>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>${xmlEsc(pathEnv)}</string>${adb ? `<key>ADB</key><string>${xmlEsc(adb)}</string>` : ''}</dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${xmlEsc(path.join(APP_HOME, 'airpresent.log'))}</string>
+  <key>StandardErrorPath</key><string>${xmlEsc(path.join(APP_HOME, 'airpresent.log'))}</string>
+</dict></plist>
+`;
+  fs.mkdirSync(path.dirname(LAUNCH_PLIST), { recursive: true });
+  fs.writeFileSync(LAUNCH_PLIST, plist);
+  const uid = process.getuid();
+  launchctl('bootout', `gui/${uid}/${LAUNCH_LABEL}`);
+  const boot = launchctl('bootstrap', `gui/${uid}`, LAUNCH_PLIST);
+  if (boot.status === 0) step('Background service started (runs at login)');
+  else console.log(`  ${C.r}✖${C.x} Could not start the service: ${(boot.stderr || '').trim()}`);
+
+  console.log(`
+  ${C.b}Done.${C.x} AirPresent now runs in the background — no Terminal needed.
+
+  Presenter view   ${C.c}http://localhost:${PORT}/host${C.x}
+  PowerPoint       Restart PowerPoint → Insert → Add-ins → My Add-ins → Developer Add-ins → ${C.b}AirPresent${C.x}
+  Screen mirror    ${adb ? 'adb found ✔' : `${C.y}install Android platform tools (adb) to mirror the tablet screen${C.x}`}
+  Uninstall        node "${path.join(APP_HOME, 'server.js')}" --uninstall
+`);
+  setTimeout(() => { execFile('open', [`http://localhost:${PORT}/host`], () => {}); process.exit(0); }, 1200);
+}
+// Copy the add-in manifest into PowerPoint's sideload folder. macOS (14+) shields other apps'
+// containers, so fall back to asking Finder (which is allowed) to do the copy.
+function sideload(manifestFile) {
+  try {
+    fs.mkdirSync(WEF_DIR, { recursive: true });
+    fs.copyFileSync(manifestFile, path.join(WEF_DIR, 'airpresent.xml'));
+    return true;
+  } catch { /* protected: try Finder */ }
+  const docs = path.dirname(WEF_DIR), q = (v) => JSON.stringify(v);
+  const script = `tell application "Finder"
+    set docs to (POSIX file ${q(docs)}) as alias
+    if not (exists folder "wef" of docs) then make new folder at docs with properties {name:"wef"}
+    duplicate (POSIX file ${q(manifestFile)} as alias) to folder "wef" of docs with replacing
+  end tell`;
+  const r = spawnSync('osascript', ['-e', script], { encoding: 'utf8', timeout: 60000 });
+  return r.status === 0;
+}
+function unsideload() {
+  try { fs.unlinkSync(path.join(WEF_DIR, 'airpresent.xml')); return; } catch { /* protected */ }
+  spawnSync('osascript', ['-e', `tell application "Finder" to delete (POSIX file ${JSON.stringify(path.join(WEF_DIR, 'airpresent.xml'))} as alias)`], { timeout: 30000 });
+}
+function uninstall() {
+  launchctl('bootout', `gui/${process.getuid()}/${LAUNCH_LABEL}`);
+  try { fs.unlinkSync(LAUNCH_PLIST); } catch { /* not there */ }
+  unsideload();
+  console.log(`\n  ${C.g}✔${C.x} Background service stopped and PowerPoint add-in removed.`);
+  console.log(`  Your boards stay in ${APP_HOME} — delete that folder to remove everything.`);
+  console.log(`  To remove the certificate: open Keychain Access and delete "AirPresent Local".\n`);
+}
+if (hasFlag('--install')) { install(); return; }
+if (hasFlag('--uninstall')) { uninstall(); process.exit(0); }
+
 // ───────────────────────────── start ─────────────────────────────
 loadBoard();
 const server = http.createServer(onRequest);
@@ -531,9 +771,13 @@ if (fs.existsSync(CERT_KEY) && fs.existsSync(CERT_PEM)) {
 }
 
 server.on('error', (e) => {
-  if (e.code === 'EADDRINUSE') console.error(`\n${C.r}Port ${PORT} is already in use.${C.x} Is AirPresent already running? Otherwise try:  node server.js --port 3001\n`);
+  if (e.code === 'EADDRINUSE') {
+    if (fs.existsSync(LAUNCH_PLIST)) console.error(`\n${C.g}AirPresent is already running in the background.${C.x} Open ${C.c}http://localhost:${PORT}/host${C.x}\n`);
+    else console.error(`\n${C.r}Port ${PORT} is already in use.${C.x} Is AirPresent already running? Otherwise try:  node server.js --port 3001\n`);
+    if (IS_SERVICE) { setTimeout(() => process.exit(1), 10000); return; } // let launchd retry gently
+  }
   else console.error(e);
-  process.exit(1);
+  if (!IS_SERVICE) process.exit(1);
 });
 
 let lastPrimary = null;
@@ -549,6 +793,7 @@ function printBanner() {
     return;
   }
   console.log(`  Tablet canvas    ${C.c}${drawUrl(primary.address)}${C.x}  ${C.dim}(${primary.iface})${C.x}`);
+  console.log(`  Screen mirror    ${mirror.adb ? 'ready — connect the tablet by USB or Wireless debugging' : `${C.dim}needs Android platform tools (adb)${C.x}`}`);
   for (const a of addrs.slice(1)) console.log(`                   ${C.dim}${drawUrl(a.address)}  (${a.iface})${C.x}`);
   console.log(`\n  Scan with your tablet:\n`);
   console.log(QR.terminal(drawUrl(primary.address)));

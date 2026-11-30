@@ -318,6 +318,7 @@
       const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?role=' + this.role;
       let ws;
       try { ws = new WebSocket(url); } catch { this.schedule(); return; }
+      ws.binaryType = 'arraybuffer';
       this.ws = ws;
       this.status('connecting');
       const openTimeout = setTimeout(() => { if (this.ws === ws && ws.readyState !== 1) this.drop(); }, 5000);
@@ -334,6 +335,7 @@
       ws.onmessage = (e) => {
         if (this.ws !== ws) return;
         this.lastSeen = Date.now();
+        if (typeof e.data !== 'string') { if (this.h.binary) this.h.binary(e.data); return; }
         let m; try { m = JSON.parse(e.data); } catch { return; }
         if (m.t === 'pong') { this.ack(m.ack); return; }
         this.h.message(m);

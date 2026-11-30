@@ -1,11 +1,12 @@
 # AirPresent
 
-Write on your Android tablet with the S Pen. It shows up live on your Mac, in a browser window or inside a PowerPoint slide.
-Everything runs on your local network. Nothing needs to be installed: it's plain Node.js with **zero npm dependencies**.
+Write on your Android tablet with the S Pen, or mirror the tablet's whole screen (Samsung Notes, PDFs, any app). It shows up live on your Mac, in a browser window, or inside a PowerPoint slide as an add-in.
+Everything runs on your local network. It's plain Node.js with **zero npm dependencies**.
 
 ```
 airpresent/
-├── server.js    HTTP + WebSocket server, IP detection, QR codes, board storage
+├── server.js    HTTP + WebSocket server, IP detection, QR codes, board storage, installer
+├── mirror.js    tablet screen mirroring (adb + Android's built-in screen encoder)
 ├── ink.js       shared ink engine (renderer, page model, auto-reconnecting link)
 ├── draw.html    tablet canvas   →  http://<MAC_IP>:3000/draw
 └── host.html    presenter view  →  http://localhost:3000/host
@@ -63,6 +64,7 @@ The first time it runs, macOS may ask: *"Do you want node to accept incoming net
 | Key | Action |
 |---|---|
 | `Q` | Show or hide the QR card (it hides on its own when the tablet connects) |
+| `M` | Switch between whiteboard and tablet screen |
 | `F` | Fullscreen |
 | `←` `→` / `PageUp` `PageDown` | Previous or next page (presentation clickers work) |
 
@@ -71,33 +73,45 @@ The board is saved to `data/board.json`, so it survives a restart. Run `node ser
 
 URL options: `/host?clean=1` shows only the canvas, with no QR card or badges. `/host?bg=white` uses white bars instead of black.
 
-## Embed in PowerPoint for Mac (Web Viewer add-in)
+## Install as a Mac app + PowerPoint add-in
 
-The Web Viewer add-in only loads **HTTPS** pages. AirPresent can serve one locally, which takes one extra step that you only do once:
+One command sets everything up:
 
-1. Make a local certificate and trust it:
+```bash
+node server.js --install
+```
 
-   ```bash
-   node server.js --make-cert
-   ```
+It does four things:
 
-   Then run the `security add-trusted-cert …` command it prints. macOS asks for your password once.
+1. Copies AirPresent to `~/Library/Application Support/AirPresent`.
+2. Creates a local HTTPS certificate and trusts it. macOS asks for your password once.
+3. Registers the **AirPresent** PowerPoint add-in.
+4. Starts AirPresent as a background service that also runs at login, so you never need Terminal again.
 
-2. Restart the server:
+**One manual step on newer macOS:** macOS doesn't let any program write into PowerPoint's private folder. If the installer says so, it opens two Finder windows. Drag `airpresent.xml` into PowerPoint's `wef` folder (create a folder named `wef` if it's missing). You only do this once.
 
-   ```bash
-   node server.js
-   ```
+**Use it in PowerPoint:** quit and reopen PowerPoint, then go to **Insert → Add-ins → My Add-ins**. Under **Developer Add-ins**, pick **AirPresent**. Size the frame to fill the slide.
 
-   The banner now also shows: `PowerPoint URL  https://localhost:3443/host?clean=1`
+- While you edit, the frame shows the full presenter view with its controls.
+- During the slideshow, it switches to just the ink or the tablet screen, live.
 
-3. In PowerPoint: **Insert → Add-ins → Get Add-ins**, search for **Web Viewer**, then click **Add**.
+To remove everything:
 
-4. On your slide, Web Viewer opens a panel. Enter `https://localhost:3443/host?clean=1` and confirm. Size the frame to fill the slide.
+```bash
+node ~/Library/Application\ Support/AirPresent/server.js --uninstall
+```
 
-5. Start the slideshow. The slide now shows your tablet ink live.
+## Mirror the tablet screen (any app)
 
-If Web Viewer won't load the page, keep the Presenter View in its own Chrome window: press `F` for fullscreen and switch to it with ⌘-Tab during the talk.
+Use this to present from Samsung Notes or any other app. AirPresent streams the tablet's whole screen using Android's built-in screen encoder and `adb`. You need Android platform tools on the Mac (Android Studio, or `brew install --cask android-platform-tools`).
+
+1. On the tablet, turn on Developer options once: **Settings → About tablet → Software information**, then tap **Build number** 7 times.
+2. Connect the tablet. Either:
+   - **Wireless:** go to **Developer options → Wireless debugging → Pair device with pairing code**. In the presenter view, click the 📱 button and enter the IP address, port and code shown on the tablet. After that it reconnects by itself.
+   - **USB:** turn on **USB debugging**, plug the tablet in, and tap **Allow** on the tablet.
+3. The presenter view switches to the tablet screen automatically when the stream is live. Press `M` to switch between the whiteboard and the tablet screen.
+
+Latency is typically 100–200 ms. Android ends each screen recording after 3 minutes; AirPresent restarts it on its own, so you may see a brief pause every 3 minutes.
 
 ## Command reference
 
@@ -106,5 +120,7 @@ node server.js                 # start on port 3000 and open the Presenter View
 node server.js --port 3001     # use another port
 node server.js --no-open       # don't open a browser
 node server.js --reset         # start with an empty board
-node server.js --make-cert     # create the HTTPS certificate for PowerPoint
+node server.js --make-cert     # create the HTTPS certificate only
+node server.js --install       # install as background app + PowerPoint add-in
+node server.js --uninstall     # remove the background app and the add-in
 ```
